@@ -256,21 +256,39 @@ def create_user(request: UserCreateRequest):
 
 # ============== Inventory Service ==============
 
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+import logging
+
+logger = logging.getLogger(__name__)
+
+app = APIRouter()
+
+class InventoryItem(BaseModel):
+    id: str
+    name: str
+    quantity: int
+
+# Mock inventory database
+INVENTORY_DB = {
+    'item1': {'id': 'item1', 'name': 'Item 1', 'quantity': 10},
+    'item2': {'id': 'item2', 'name': 'Item 2', 'quantity': 20}
+}
+
 @app.get("/api/v1/inventory/{item_id}", tags=["Inventory"], response_model=InventoryItem)
 def get_inventory_item(item_id: str):
     """
     Get inventory item by ID.
-    
-    ⚠️ **Known Issue**: No check if item_id exists.
     """
     logger.info(f"Getting inventory item: {item_id}")
-    
-    # BUG: No check if item_id exists, will raise KeyError
+
+    # Check if item_id exists
+    if item_id not in INVENTORY_DB:
+        raise HTTPException(status_code=404, detail="Item ID not found")
+
     item = INVENTORY_DB[item_id]
-    
+
     return item
-
-
 @app.get("/api/v1/inventory/{item_id}/price", tags=["Inventory"])
 def get_item_price(item_id: str, quantity: int = 1):
     """
