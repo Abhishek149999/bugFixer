@@ -268,73 +268,108 @@ Respond with ONLY valid JSON containing the complete fixed file."""
         return results
     
     def _parse_response(self, response: str) -> Dict[str, Any]:
-        """Parse LLM response and extract JSON."""
-        # Try direct parse
+        """Parse LLM response and extract JSON or code."""
+        
+        # Try direct JSON parse first
         try:
-            return json.loads(response)
+            return json.loads(response.strip())
         except json.JSONDecodeError:
             pass
         
-        # Try to extract JSON from response
+        # Try to extract JSON from ```json blocks
+        json_block_match = re.search(r'```json\s*([\s\S]*?)\s*```', response)
+        if json_block_match:
+            try:
+                result = json.loads(json_block_match.group(1))
+                print(f"    ✅ Extracted JSON from ```json block")
+                # Normalize the response format
+                return self._normalize_fix_response(result)
+            except json.JSONDecodeError:
+                pass
+        
+        # Try to find any JSON object in the response
+        # Look for objects with known keys
         json_patterns = [
-            r'```json\s*([\s\S]*?)\s*```',  # Match markdown json code block
-            r'```\s*([\s\S]*?)\s*```',  # Match any code block
-            r'\{[\s\S]*"files"[\s\S]*\}',  # Match JSON with "files" key
-            r'\{[\s\S]*"fixed_code"[\s\S]*\}',  # Match JSON with "fixed_code" key
+            r'\{\s*"files"\s*:\s*\[[\s\S]*?\]\s*,[\s\S]*?\}',  # Full format with files array
+            r'\{\s*"fixed_code"\s*:\s*"[\s\S]*?"\s*,\s*"confidence"\s*:\s*\d+\s*\}',  # Simple format
+            r'\{\s*"fixed_code"\s*:[\s\S]*?"confidence"\s*:\s*\d+[\s\S]*?\}',  # Flexible simple format
         ]
         
         for pattern in json_patterns:
             match = re.search(pattern, response)
             if match:
                 try:
-                    json_str = match.group(1) if '```' in pattern else match.group(0)
-                    return json.loads(json_str)
+                    result = json.loads(match.group(0))
+                    print(f"    ✅ Extracted JSON from response text")
+                    return self._normalize_fix_response(result)
                 except json.JSONDecodeError:
                     continue
         
-        # LLM didn't return valid JSON - try to extract the fix from code blocks
-        print(f"⚠️  Could not parse JSON from code fix response")
-        print(f"    Attempting to extract fix from response...")
+        # Try to find ANY valid JSON object
+        brace_start = response.find('{')
+        if brace_start != -1:
+            # Find matching closing brace
+            depth = 0
+            for i, char in enumerate(response[brace_start:], brace_start):
+                if char == '{':
+                    depth += 1
+                elif char == '}':
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            result = json.loads(response[brace_start:i+1])
+                            print(f"    ✅ Extracted JSON object from response")
+                            return self._normalize_fix_response(result)
+                        except json.JSONDecodeError:
+                            break
         
-        # Look for Python code in the response
-        code_match = re.search(r'```python\s*([\s\S]*?)\s*```', response)
-        if code_match:
-            fixed_code = code_match.group(1)
-            print(f"    ✅ Extracted code from markdown block")
+        # Last resort: Extract Python code from ```python blocks
+        print(f"⚠️  Could not parse JSON from code fix response")
+        print(f"    Attempting to extract fix from code blocks...")
+        
+        code_blocks = re.findall(r'```python\s*([\s\S]*?)\s*```', response)
+        if code_blocks:
+            # Use the last/largest code block (usually the most complete)
+            best_code = max(code_blocks, key=len)
             
-            # Try to validate it's valid Python
+            # Validate Python syntax
             try:
-                compile(fixed_code, '<string>', 'exec')
+                compile(best_code, '<string>', 'exec')
+                print(f"    ✅ Extracted valid Python code ({len(best_code)} chars)")
                 return {
                     "files": [{
-                        "path": "extracted",  # Will be set by caller
-                        "fixed_code": fixed_code,
-                        "changes": "Extracted from LLM response"
+                        "path": "extracted",
+                        "fixed_code": best_code,
+                        "changes": "Extracted from code block"
                     }],
-                    "confidence": 60,  # Medium confidence since we had to extract
-                    "explanation": "Fix extracted from non-JSON response"
+                    "confidence": 60,
+                    "explanation": "Fix extracted from Python code block"
                 }
-            except SyntaxError:
-                print(f"    ⚠️  Extracted code has syntax errors")
+            except SyntaxError as e:
+                print(f"    ⚠️  Extracted code has syntax errors: {e}")
         
-        # Last resort: look for any def/class blocks that might be fixes
-        func_match = re.search(r'(def \w+[\s\S]*?)(?=\n(?:def |class |$|```|#))', response)
-        if func_match:
-            print(f"    ⚠️  Extracted partial function - low confidence")
-            return {
-                "files": [],
-                "confidence": 20,
-                "explanation": "Could not extract complete fix"
-            }
-        
+        # Complete failure
         return {
             "files": [],
             "confidence": 0,
-            "confidence_reasoning": "Could not parse response",
-            "test_suggestions": [],
             "explanation": "Could not parse fix from LLM response",
             "raw_response": response[:500]
         }
+    
+    def _normalize_fix_response(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize different response formats to standard format."""
+        # If it's the simple format (fixed_code, confidence), convert to files format
+        if "fixed_code" in result and "files" not in result:
+            return {
+                "files": [{
+                    "path": "extracted",
+                    "fixed_code": result["fixed_code"],
+                    "changes": result.get("changes", "Fix applied")
+                }],
+                "confidence": result.get("confidence", 70),
+                "explanation": result.get("explanation", "")
+            }
+        return result
     
     def validate_fix(self, fix: Dict[str, Any]) -> Dict[str, Any]:
         """
