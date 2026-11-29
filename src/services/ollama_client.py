@@ -14,7 +14,7 @@ class OllamaClient:
         self, 
         base_url: str = "http://localhost:11434",
         model: str = "deepseek-coder:6.7b",
-        timeout: int = 120
+        timeout: int = 300  # 5 minutes for large files
     ):
         self.base_url = base_url.rstrip('/')
         self.model = model

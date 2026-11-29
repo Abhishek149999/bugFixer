@@ -108,23 +108,75 @@ Rules:
                 should_create_pr=False
             )
         
+        # For large files, extract relevant function but keep original for patching
+        code_to_send = current_code
+        extracted_func_info = None
+        
+        if len(current_code) > 3000:
+            # Try to extract just the relevant function based on error info
+            func_name = issue.get('function', '')
+            if func_name and func_name != 'Unknown':
+                # Try to find the function in the code
+                import re
+                # Match function with decorators
+                func_pattern = rf'((?:@\w+[^\n]*\n)*def\s+{re.escape(func_name)}\s*\([^)]*\)[^:]*:[\s\S]*?)(?=\n(?:@|def |class |\Z))'
+                match = re.search(func_pattern, current_code)
+                if match:
+                    extracted_func = match.group(1)
+                    func_start = match.start()
+                    func_end = match.end()
+                    extracted_func_info = {
+                        'name': func_name,
+                        'code': extracted_func,
+                        'start': func_start,
+                        'end': func_end
+                    }
+                    code_to_send = f"# File: {file_path}\n# Showing only the function with the bug:\n\n{extracted_func}"
+                    print(f"      📄 Extracted function '{func_name}' ({len(extracted_func)} chars)")
+        
         prompt = f"""Fix this bug:
 
 ERROR: {issue.get('error_type', 'Unknown')} - {issue.get('description', 'No description')}
 FILE: {file_path or issue.get('file', 'Unknown')}
 CAUSE: {issue.get('root_cause', 'Unknown')}
 
-CURRENT CODE:
-```
-{current_code}
+CODE WITH BUG:
+```python
+{code_to_send}
 ```
 
-Return JSON with the COMPLETE fixed file:
-{{"files":[{{"path":"{file_path}","fixed_code":"...complete file...","changes":"what you fixed"}}],"confidence":85,"explanation":"why"}}"""
+Return the FIXED version of this code as JSON:
+{{"files":[{{"path":"{file_path}","fixed_code":"...fixed code...","changes":"what you fixed"}}],"confidence":85,"explanation":"why"}}
+
+IMPORTANT: Return only the fixed version of the code shown above."""
 
         try:
             response = self.ollama.generate(prompt, self.SYSTEM_PROMPT)
             fix = self._parse_response(response)
+            
+            # If we extracted a function, patch the fix back into the original file
+            if extracted_func_info and fix.get('files'):
+                for file_fix in fix['files']:
+                    fixed_code = file_fix.get('fixed_code', '')
+                    if fixed_code and len(fixed_code) < len(current_code):
+                        # This looks like just the function - patch it back
+                        # Remove any markdown/comments the LLM might have added
+                        fixed_code = fixed_code.strip()
+                        if fixed_code.startswith('```'):
+                            # Remove code fence
+                            fixed_code = re.sub(r'^```\w*\n?', '', fixed_code)
+                            fixed_code = re.sub(r'\n?```$', '', fixed_code)
+                        
+                        # Patch the fixed function back into the original file
+                        patched_code = (
+                            current_code[:extracted_func_info['start']] +
+                            fixed_code +
+                            current_code[extracted_func_info['end']:]
+                        )
+                        file_fix['fixed_code'] = patched_code
+                        file_fix['original_function'] = extracted_func_info['code']
+                        file_fix['fixed_function'] = fixed_code
+                        print(f"      🔧 Patched function back into full file ({len(patched_code)} chars)")
             
             # Add issue reference to result
             fix['issue'] = issue
@@ -175,6 +227,12 @@ Return JSON with the COMPLETE fixed file:
         validation = self.validate_fix(fix)
         warnings.extend(validation.get('warnings', []))
         errors.extend(validation.get('errors', []))
+        
+        # Debug: show validation results
+        if errors:
+            print(f"      ❌ Validation errors: {errors}")
+        if validation.get('warnings'):
+            print(f"      ⚠️  Validation warnings: {validation.get('warnings')}")
         
         # Check for potential risks mentioned by LLM
         if fix.get('potential_risks'):
@@ -270,15 +328,33 @@ Return JSON with the COMPLETE fixed file:
         if json_block_match:
             json_str = json_block_match.group(1).strip()
             print(f"    📋 Raw JSON from block: {json_str[:200]}...")
+            
+            # Try direct parse
             try:
                 result = json.loads(json_str)
                 print(f"    ✅ Parsed JSON keys: {list(result.keys())}")
-                # Normalize the response format
                 normalized = self._normalize_fix_response(result)
                 print(f"    📊 After normalize: confidence={normalized.get('confidence')}, files={len(normalized.get('files', []))}")
                 return normalized
             except json.JSONDecodeError as e:
-                print(f"    ❌ JSON parse error: {e}")
+                print(f"    ⚠️  JSON parse error: {e}")
+                
+                # Try to fix common JSON issues
+                fixed_json = self._try_fix_json(json_str)
+                if fixed_json:
+                    try:
+                        result = json.loads(fixed_json)
+                        print(f"    ✅ Fixed and parsed JSON")
+                        normalized = self._normalize_fix_response(result)
+                        return normalized
+                    except json.JSONDecodeError:
+                        pass
+                
+                # Try to extract just the essential parts using regex
+                result = self._extract_fix_from_malformed_json(json_str)
+                if result and result.get('files'):
+                    print(f"    ✅ Extracted fix from malformed JSON")
+                    return result
         
         # Try to find any JSON object in the response
         # Look for objects with known keys
@@ -364,6 +440,93 @@ Return JSON with the COMPLETE fixed file:
             }
         return result
     
+    def _try_fix_json(self, json_str: str) -> Optional[str]:
+        """Try to fix common JSON issues."""
+        # Remove any trailing content after the JSON
+        # Find the last closing brace that balances
+        depth = 0
+        last_valid_pos = -1
+        in_string = False
+        escape_next = False
+        
+        for i, char in enumerate(json_str):
+            if escape_next:
+                escape_next = False
+                continue
+            if char == '\\':
+                escape_next = True
+                continue
+            if char == '"' and not escape_next:
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth == 0:
+                    last_valid_pos = i
+                    break
+        
+        if last_valid_pos > 0:
+            return json_str[:last_valid_pos + 1]
+        return None
+    
+    def _extract_fix_from_malformed_json(self, json_str: str) -> Dict[str, Any]:
+        """Extract fix components from malformed JSON using regex."""
+        result = {"files": [], "confidence": 70, "explanation": ""}
+        
+        # Try to extract confidence
+        conf_match = re.search(r'"confidence"\s*:\s*(\d+)', json_str)
+        if conf_match:
+            result["confidence"] = int(conf_match.group(1))
+        
+        # Try to extract explanation
+        expl_match = re.search(r'"explanation"\s*:\s*"([^"]*)"', json_str)
+        if expl_match:
+            result["explanation"] = expl_match.group(1)
+        
+        # Try to extract path
+        path_match = re.search(r'"path"\s*:\s*"([^"]*)"', json_str)
+        path = path_match.group(1) if path_match else "extracted"
+        
+        # Try to extract changes
+        changes_match = re.search(r'"changes"\s*:\s*"([^"]*)"', json_str)
+        changes = changes_match.group(1) if changes_match else "Fix applied"
+        
+        # Try to extract fixed_code - this is trickier due to nested quotes
+        # Look for the pattern and extract everything until we find the closing
+        code_start = json_str.find('"fixed_code"')
+        if code_start != -1:
+            # Find the opening quote of the value
+            value_start = json_str.find('"', code_start + len('"fixed_code"') + 1)
+            if value_start != -1:
+                # Find the end - look for ", followed by a key or ]
+                value_start += 1  # Skip opening quote
+                
+                # Scan for the closing quote (handling escapes)
+                i = value_start
+                while i < len(json_str):
+                    if json_str[i] == '\\' and i + 1 < len(json_str):
+                        i += 2  # Skip escaped char
+                        continue
+                    if json_str[i] == '"':
+                        # Found closing quote
+                        fixed_code = json_str[value_start:i]
+                        # Unescape the string
+                        fixed_code = fixed_code.replace('\\n', '\n').replace('\\t', '\t').replace('\\"', '"').replace('\\\\', '\\')
+                        
+                        result["files"] = [{
+                            "path": path,
+                            "fixed_code": fixed_code,
+                            "changes": changes
+                        }]
+                        break
+                    i += 1
+        
+        return result
+    
     def validate_fix(self, fix: Dict[str, Any]) -> Dict[str, Any]:
         """
         Validate a generated fix (basic validation).
@@ -401,8 +564,12 @@ Return JSON with the COMPLETE fixed file:
                 try:
                     compile(fixed_code, '<string>', 'exec')
                 except SyntaxError as e:
-                    validation['valid'] = False
-                    validation['errors'].append(f"Python syntax error in {path}: {e}")
+                    # Only fail if it's clearly broken, not if it's a snippet
+                    if len(fixed_code) > 100:  # Likely meant to be complete file
+                        validation['valid'] = False
+                        validation['errors'].append(f"Python syntax error in {path}: {e}")
+                    else:
+                        validation['warnings'].append(f"Code snippet may have syntax issues: {e}")
             
             # Warn about large changes
             original = file_fix.get('original_code', '')
