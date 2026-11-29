@@ -1,0 +1,21 @@
+# API Framework (for demo application)
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+
+# GitHub Integration
+PyGithub>=2.1.0
+
+# Scheduling
+schedule>=1.2.0
+
+# Configuration
+python-dotenv>=1.0.0
+
+# HTTP requests (for Ollama and Slack)
+requests>=2.31.0
+
+# Data validation
+pydantic>=2.5.0
+
+# Note: We use Ollama via HTTP API directly, no special package needed
+# Note: State management uses built-in json module (no database needed)

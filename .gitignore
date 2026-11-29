@@ -1,0 +1,73 @@
+# ===========================================
+# Loop Engineering - Git Ignore
+# ===========================================
+
+# ============== SECRETS (CRITICAL) ==============
+# NEVER commit these files!
+.env
+.env.local
+.env.*.local
+.env.production
+.env.staging
+*.pem
+*.key
+*_secret*
+*_token*
+
+# ============== Python ==============
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+.venv/
+*.egg-info/
+dist/
+build/
+*.egg
+
+# ============== Logs ==============
+logs/
+*.log
+
+# ============== State/Data ==============
+data/
+*.json
+!.env.example
+!package.json
+
+# ============== IDE ==============
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-*
+.project
+.pydevproject
+.settings/
+
+# ============== OS ==============
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ============== Testing ==============
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# ============== Misc ==============
+*.bak
+*.tmp
+*.temp
+.cache/
