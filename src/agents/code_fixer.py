@@ -55,19 +55,15 @@ class CodeFixer:
     HIGH_CONFIDENCE_THRESHOLD = 80   # >= 80%: Safe to create PR
     MIN_CONFIDENCE_THRESHOLD = 50    # >= 50%: Create PR with warning, < 50%: Skip
     
-    SYSTEM_PROMPT = """You are a senior software engineer. Fix the bug and return ONLY valid JSON.
+    SYSTEM_PROMPT = """You are a code fixer. You receive buggy code and return fixed code as JSON.
 
-FORMAT (no other text, just this JSON):
-{
-    "files": [{"path": "file/path.py", "fixed_code": "COMPLETE FILE CONTENT", "changes": "what changed"}],
-    "confidence": 75,
-    "explanation": "what the fix does"
-}
+You MUST return this EXACT JSON format (nothing else):
+{"files":[{"path":"FILE_PATH","fixed_code":"COMPLETE_FIXED_CODE","changes":"WHAT_YOU_CHANGED"}],"confidence":85,"explanation":"WHY_THIS_FIX_WORKS"}
 
-RULES:
-- fixed_code = ENTIRE file content, not just changed lines
-- confidence: 90-100 simple fix, 70-89 common fix, 50-69 complex, <50 unsure
-- Output ONLY the JSON object, nothing else"""
+Rules:
+- fixed_code = the ENTIRE file, not just changed lines  
+- confidence = 90-100 for simple fixes, 70-89 for common fixes, 50-69 for complex fixes
+- Return ONLY the JSON object, no markdown, no explanation outside JSON"""
 
     def __init__(
         self, 
@@ -112,33 +108,19 @@ RULES:
                 should_create_pr=False
             )
         
-        prompt = f"""Fix this production issue:
+        prompt = f"""Fix this bug:
 
-**Issue Details:**
-- Error Type: {issue.get('error_type', 'Unknown')}
-- Severity: {issue.get('severity', 'Unknown')}
-- Description: {issue.get('description', 'No description')}
-- File: {issue.get('file', 'Unknown')}
-- Function: {issue.get('function', 'Unknown')}
-- Root Cause: {issue.get('root_cause', 'Unknown')}
-- Suggested Fix: {issue.get('suggested_fix', 'None')}
-- Evidence: {issue.get('evidence', 'None')}
+ERROR: {issue.get('error_type', 'Unknown')} - {issue.get('description', 'No description')}
+FILE: {file_path or issue.get('file', 'Unknown')}
+CAUSE: {issue.get('root_cause', 'Unknown')}
 
-**Current Code:**
-```python
+CURRENT CODE:
+```
 {current_code}
 ```
 
-Generate a fix that:
-1. Fixes the specific bug mentioned
-2. Adds proper error handling
-3. Preserves all existing functionality
-4. Follows the existing code style
-5. Uses FastAPI's HTTPException for error responses where appropriate
-
-IMPORTANT: Be honest about your confidence level. If unsure, score lower.
-
-Respond with ONLY valid JSON containing the complete fixed file."""
+Return JSON with the COMPLETE fixed file:
+{{"files":[{{"path":"{file_path}","fixed_code":"...complete file...","changes":"what you fixed"}}],"confidence":85,"explanation":"why"}}"""
 
         try:
             response = self.ollama.generate(prompt, self.SYSTEM_PROMPT)
@@ -181,6 +163,13 @@ Respond with ONLY valid JSON containing the complete fixed file."""
         confidence = fix.get('confidence', 0)
         warnings = []
         errors = []
+        
+        # Debug: show what we got
+        print(f"      📊 Fix details: confidence={confidence}, files={len(fix.get('files', []))}")
+        if fix.get('files'):
+            for f in fix['files']:
+                code_len = len(f.get('fixed_code', ''))
+                print(f"         - {f.get('path')}: {code_len} chars")
         
         # Validate the fix
         validation = self.validate_fix(fix)
@@ -279,13 +268,17 @@ Respond with ONLY valid JSON containing the complete fixed file."""
         # Try to extract JSON from ```json blocks
         json_block_match = re.search(r'```json\s*([\s\S]*?)\s*```', response)
         if json_block_match:
+            json_str = json_block_match.group(1).strip()
+            print(f"    📋 Raw JSON from block: {json_str[:200]}...")
             try:
-                result = json.loads(json_block_match.group(1))
-                print(f"    ✅ Extracted JSON from ```json block")
+                result = json.loads(json_str)
+                print(f"    ✅ Parsed JSON keys: {list(result.keys())}")
                 # Normalize the response format
-                return self._normalize_fix_response(result)
-            except json.JSONDecodeError:
-                pass
+                normalized = self._normalize_fix_response(result)
+                print(f"    📊 After normalize: confidence={normalized.get('confidence')}, files={len(normalized.get('files', []))}")
+                return normalized
+            except json.JSONDecodeError as e:
+                print(f"    ❌ JSON parse error: {e}")
         
         # Try to find any JSON object in the response
         # Look for objects with known keys

@@ -225,6 +225,7 @@ Manual Loop Trigger (via API):
     
     parser.add_argument("--read-existing", action="store_true", help="Analyze existing log content on start")
     parser.add_argument("--clear-history", action="store_true", help="Clear processed issue history")
+    parser.add_argument("--reload", action="store_true", help="Auto-reload on file changes (dev mode)")
     
     args = parser.parse_args()
     
@@ -254,7 +255,12 @@ Manual Loop Trigger (via API):
     
     try:
         if args.api:
-            run_api_server(config)
+            if args.reload:
+                # Use uvicorn with reload for development
+                import uvicorn
+                uvicorn.run("src.api.application:app", host=config["api_host"], port=config["api_port"], reload=True)
+            else:
+                run_api_server(config)
         elif args.loop:
             run_loop_agent(config, once=False, skip_existing=skip_existing)
         elif args.once:
@@ -266,6 +272,12 @@ Manual Loop Trigger (via API):
                 print(f"   PRs created: {result.get('prs_created', 0)}")
         else:
             # Default: run all
+            if args.reload:
+                print("⚠️  --reload only works with --api mode")
+                print("   For development, run in two terminals:")
+                print("   Terminal 1: python3 -m src.main --api --reload")
+                print("   Terminal 2: python3 -m src.main --loop")
+                sys.exit(1)
             run_all(config)
             
     except KeyboardInterrupt:
