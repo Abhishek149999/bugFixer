@@ -497,6 +497,97 @@ class GitHubClient:
             return True
         except Exception:
             return False
+    
+    def search_code_in_repo(self, query: str) -> List[Dict[str, Any]]:
+        """
+        Search for code in the repository.
+        
+        Args:
+            query: Search query (e.g., error type, function name, pattern)
+            
+        Returns:
+            List of matching files with paths
+        """
+        try:
+            # Use GitHub code search API
+            search_query = f"{query} repo:{self.owner}/{self.repo_name}"
+            results = self.github.search_code(search_query)
+            
+            matches = []
+            for item in results[:10]:  # Limit to 10 results
+                matches.append({
+                    "path": item.path,
+                    "name": item.name,
+                    "url": item.html_url
+                })
+            
+            return matches
+        except GithubException as e:
+            print(f"⚠️  Code search failed: {e}")
+            return []
+    
+    def get_all_files(self, path: str = "", ref: str = "main") -> List[str]:
+        """
+        Get all file paths in the repository recursively.
+        
+        Args:
+            path: Starting path (empty for root)
+            ref: Branch or commit reference
+            
+        Returns:
+            List of file paths
+        """
+        files = []
+        try:
+            contents = self.repo.get_contents(path, ref=ref)
+            
+            while contents:
+                file_content = contents.pop(0)
+                if file_content.type == "dir":
+                    # Recursively get directory contents
+                    contents.extend(self.repo.get_contents(file_content.path, ref=ref))
+                else:
+                    files.append(file_content.path)
+            
+            return files
+        except GithubException as e:
+            print(f"⚠️  Failed to list files: {e}")
+            return []
+    
+    def find_file_containing_pattern(self, patterns: List[str], file_extensions: List[str] = None) -> Optional[str]:
+        """
+        Find a file containing any of the specified patterns.
+        
+        Args:
+            patterns: List of code patterns to search for
+            file_extensions: Optional list of extensions to filter (e.g., ['.py'])
+            
+        Returns:
+            File path if found, None otherwise
+        """
+        file_extensions = file_extensions or ['.py', '.js', '.ts', '.java']
+        
+        # Get all files
+        all_files = self.get_all_files()
+        
+        # Filter by extension
+        candidate_files = [
+            f for f in all_files 
+            if any(f.endswith(ext) for ext in file_extensions)
+        ]
+        
+        # Search each file for the patterns
+        for file_path in candidate_files:
+            try:
+                content = self.get_file_content(file_path)
+                if content:
+                    for pattern in patterns:
+                        if pattern.lower() in content.lower():
+                            return file_path
+            except Exception:
+                continue
+        
+        return None
 
 
 # Quick test

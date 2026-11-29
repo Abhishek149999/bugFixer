@@ -92,7 +92,7 @@ Respond with ONLY valid JSON."""
 
         try:
             response = self.ollama.generate(prompt, self.SYSTEM_PROMPT)
-            return self._parse_response(response)
+            return self._parse_response(response, logs)
         except Exception as e:
             print(f"⚠️  Error during log analysis: {e}")
             return {
@@ -102,12 +102,84 @@ Respond with ONLY valid JSON."""
                 "error": str(e)
             }
     
-    def _parse_response(self, response: str) -> Dict[str, Any]:
+    def _extract_file_from_traceback(self, logs: str) -> Optional[str]:
+        """
+        Extract file path from Python traceback in logs.
+        
+        Args:
+            logs: Log content that may contain tracebacks
+            
+        Returns:
+            File path if found, None otherwise
+        """
+        # Pattern to match Python traceback file references
+        # Matches: File "/path/to/file.py", line 123, in function_name
+        # Or: File "path/to/file.py", line 123
+        traceback_pattern = r'File\s+"([^"]+\.py)".*line\s+(\d+)'
+        
+        matches = re.findall(traceback_pattern, logs)
+        
+        if matches:
+            # Return the last match (usually the actual error location, not framework code)
+            # Filter out standard library and site-packages
+            for file_path, line_num in reversed(matches):
+                if 'site-packages' not in file_path and '/lib/python' not in file_path:
+                    # Convert absolute path to relative if needed
+                    if '/src/' in file_path:
+                        idx = file_path.find('/src/')
+                        return file_path[idx+1:]  # Remove leading /
+                    elif 'src/' in file_path:
+                        idx = file_path.find('src/')
+                        return file_path[idx:]
+                    else:
+                        # Return just the filename if we can't determine relative path
+                        return file_path.split('/')[-1] if '/' in file_path else file_path
+        
+        return None
+    
+    def _resolve_file_path(self, issue: Dict[str, Any], logs: str = "") -> str:
+        """
+        Resolve the correct file path for an issue.
+        
+        Priority:
+        1. Extract from traceback in evidence/logs (most reliable)
+        2. Use AI-suggested path if it looks valid
+        3. Return 'unknown' to trigger repo search
+        """
+        evidence = issue.get("evidence", "")
+        
+        # First, try to extract from traceback in evidence
+        file_from_traceback = self._extract_file_from_traceback(evidence)
+        if file_from_traceback:
+            return file_from_traceback
+        
+        # Try from full logs if provided
+        if logs:
+            file_from_traceback = self._extract_file_from_traceback(logs)
+            if file_from_traceback:
+                return file_from_traceback
+        
+        # Use AI-suggested file if it looks like a real path
+        suggested_file = issue.get("file", "unknown")
+        if suggested_file and suggested_file != "unknown":
+            # Check if it looks like a valid path (has directory structure)
+            if '/' in suggested_file or suggested_file.endswith('.py'):
+                return suggested_file
+        
+        # Return unknown to trigger dynamic search
+        return "unknown"
+    
+    def _parse_response(self, response: str, original_logs: str = "") -> Dict[str, Any]:
         """Parse LLM response and extract JSON."""
         # Try to find JSON in response
         try:
             # First try direct parse
-            return json.loads(response)
+            result = json.loads(response)
+            # Fix file paths for all issues using traceback extraction
+            if result.get("issues"):
+                for issue in result["issues"]:
+                    issue["file"] = self._resolve_file_path(issue, original_logs)
+            return result
         except json.JSONDecodeError:
             pass
         
@@ -123,7 +195,12 @@ Respond with ONLY valid JSON."""
             if match:
                 try:
                     json_str = match.group(1) if '```' in pattern else match.group(0)
-                    return json.loads(json_str)
+                    result = json.loads(json_str)
+                    # Fix file paths for all issues
+                    if result.get("issues"):
+                        for issue in result["issues"]:
+                            issue["file"] = self._resolve_file_path(issue, original_logs)
+                    return result
                 except json.JSONDecodeError:
                     continue
         

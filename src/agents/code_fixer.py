@@ -55,52 +55,19 @@ class CodeFixer:
     HIGH_CONFIDENCE_THRESHOLD = 80   # >= 80%: Safe to create PR
     MIN_CONFIDENCE_THRESHOLD = 50    # >= 50%: Create PR with warning, < 50%: Skip
     
-    SYSTEM_PROMPT = """You are a senior software engineer specializing in bug fixes and code quality.
-Your job is to generate safe, correct code fixes for production issues.
+    SYSTEM_PROMPT = """You are a senior software engineer. Fix the bug and return ONLY valid JSON.
 
-When generating fixes, you should:
-1. Fix ONLY the specific bug - don't refactor unrelated code
-2. Add appropriate error handling
-3. Maintain the existing code style
-4. Preserve all existing functionality
-5. Add comments explaining the fix
-
-CONFIDENCE SCORING:
-Score your confidence from 0-100 based on:
-- 90-100: Simple, standard bug pattern. Fix is definitely correct.
-- 70-89: Common bug pattern. Fix is likely correct but should be reviewed.
-- 50-69: Moderate complexity. Fix addresses the issue but may need adjustment.
-- 30-49: Complex issue. Fix is a best guess, needs careful human review.
-- 0-29: Very complex or unclear. Not confident in the fix.
-
-Be HONEST about confidence. It's better to have low confidence than a wrong fix.
-
-IMPORTANT: You MUST respond with ONLY valid JSON in this exact format:
+FORMAT (no other text, just this JSON):
 {
-    "files": [
-        {
-            "path": "path/to/file.py",
-            "original_code": "the original buggy code section",
-            "fixed_code": "the complete fixed file content",
-            "changes": "Brief description of what was changed",
-            "line_numbers": "Lines modified (e.g., '25-30')"
-        }
-    ],
-    "confidence": 85,
-    "confidence_reasoning": "Why this confidence level - be specific",
-    "test_suggestions": [
-        "Test case 1: description",
-        "Test case 2: description"
-    ],
-    "explanation": "Detailed explanation of the fix and why it works",
-    "potential_risks": ["Risk 1 if any", "Risk 2 if any"],
-    "alternative_approaches": ["Alternative 1 if any"]
+    "files": [{"path": "file/path.py", "fixed_code": "COMPLETE FILE CONTENT", "changes": "what changed"}],
+    "confidence": 75,
+    "explanation": "what the fix does"
 }
 
-The 'fixed_code' should contain the COMPLETE file content, not just the changed part.
-Be CONSERVATIVE with confidence scoring - when in doubt, score lower.
-
-ONLY output the JSON, no other text."""
+RULES:
+- fixed_code = ENTIRE file content, not just changed lines
+- confidence: 90-100 simple fix, 70-89 common fix, 50-69 complex, <50 unsure
+- Output ONLY the JSON object, nothing else"""
 
     def __init__(
         self, 
@@ -180,6 +147,12 @@ Respond with ONLY valid JSON containing the complete fixed file."""
             # Add issue reference to result
             fix['issue'] = issue
             fix['file_path'] = file_path or issue.get('file', 'unknown')
+            
+            # If we extracted code without a proper path, use the original file path
+            if fix.get('files'):
+                for f in fix['files']:
+                    if f.get('path') == 'extracted' or not f.get('path'):
+                        f['path'] = file_path or issue.get('file', 'unknown')
             
             # Validate and decide
             return self._make_decision(fix)
@@ -304,9 +277,10 @@ Respond with ONLY valid JSON containing the complete fixed file."""
         
         # Try to extract JSON from response
         json_patterns = [
-            r'\{[\s\S]*\}',
-            r'```json\s*([\s\S]*?)\s*```',
-            r'```\s*([\s\S]*?)\s*```',
+            r'```json\s*([\s\S]*?)\s*```',  # Match markdown json code block
+            r'```\s*([\s\S]*?)\s*```',  # Match any code block
+            r'\{[\s\S]*"files"[\s\S]*\}',  # Match JSON with "files" key
+            r'\{[\s\S]*"fixed_code"[\s\S]*\}',  # Match JSON with "fixed_code" key
         ]
         
         for pattern in json_patterns:
@@ -318,8 +292,40 @@ Respond with ONLY valid JSON containing the complete fixed file."""
                 except json.JSONDecodeError:
                     continue
         
-        # Couldn't parse JSON
+        # LLM didn't return valid JSON - try to extract the fix from code blocks
         print(f"⚠️  Could not parse JSON from code fix response")
+        print(f"    Attempting to extract fix from response...")
+        
+        # Look for Python code in the response
+        code_match = re.search(r'```python\s*([\s\S]*?)\s*```', response)
+        if code_match:
+            fixed_code = code_match.group(1)
+            print(f"    ✅ Extracted code from markdown block")
+            
+            # Try to validate it's valid Python
+            try:
+                compile(fixed_code, '<string>', 'exec')
+                return {
+                    "files": [{
+                        "path": "extracted",  # Will be set by caller
+                        "fixed_code": fixed_code,
+                        "changes": "Extracted from LLM response"
+                    }],
+                    "confidence": 60,  # Medium confidence since we had to extract
+                    "explanation": "Fix extracted from non-JSON response"
+                }
+            except SyntaxError:
+                print(f"    ⚠️  Extracted code has syntax errors")
+        
+        # Last resort: look for any def/class blocks that might be fixes
+        func_match = re.search(r'(def \w+[\s\S]*?)(?=\n(?:def |class |$|```|#))', response)
+        if func_match:
+            print(f"    ⚠️  Extracted partial function - low confidence")
+            return {
+                "files": [],
+                "confidence": 20,
+                "explanation": "Could not extract complete fix"
+            }
         
         return {
             "files": [],
@@ -327,7 +333,7 @@ Respond with ONLY valid JSON containing the complete fixed file."""
             "confidence_reasoning": "Could not parse response",
             "test_suggestions": [],
             "explanation": "Could not parse fix from LLM response",
-            "raw_response": response[:1000]
+            "raw_response": response[:500]
         }
     
     def validate_fix(self, fix: Dict[str, Any]) -> Dict[str, Any]:

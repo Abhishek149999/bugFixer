@@ -225,8 +225,91 @@ class LoopExecutor:
                 # Get current code
                 file_path = issue.get('file', '')
                 current_code = None
+                
+                # Try the suggested file path first
                 if file_path:
+                    print(f"      📂 Trying suggested path: {file_path}")
                     current_code = self.github.get_file_content(file_path)
+                    if current_code:
+                        print(f"      ✅ Found file at suggested path")
+                
+                # If not found, search the repo dynamically
+                if not current_code:
+                    print(f"      🔍 Searching repository for relevant code...")
+                    
+                    # Build search patterns dynamically from the issue context
+                    search_patterns = []
+                    
+                    # 1. Extract patterns from evidence/logs (most reliable)
+                    evidence = issue.get('evidence', '')
+                    description = issue.get('description', '')
+                    root_cause = issue.get('root_cause', '')
+                    combined_text = f"{evidence} {description} {root_cause}"
+                    
+                    # Extract function/method names mentioned
+                    import re
+                    func_matches = re.findall(r'\b(?:in |at |function |def |method )(\w+)', combined_text, re.IGNORECASE)
+                    search_patterns.extend(func_matches)
+                    
+                    # Extract variable names that might be unique
+                    var_matches = re.findall(r'\b([A-Z][A-Z_]+)\b', combined_text)  # CONSTANTS
+                    search_patterns.extend(var_matches)
+                    
+                    # 2. Use error type to find exception handling or error-prone patterns
+                    error_type = issue.get('error_type', '')
+                    if error_type:
+                        # Search for code that might raise this error
+                        search_patterns.append(error_type)
+                    
+                    # 3. Use function name if available
+                    func_name = issue.get('function', '')
+                    if func_name and func_name not in ['unknown', 'Unknown', '']:
+                        search_patterns.append(f"def {func_name}")
+                        search_patterns.append(func_name)
+                    
+                    # 4. Extract any file paths mentioned in logs
+                    path_matches = re.findall(r'(?:File |in |at )"?([^"\s]+\.py)"?', combined_text)
+                    for path in path_matches:
+                        # Try to find this file in repo
+                        if '/' in path:
+                            search_patterns.append(path.split('/')[-1].replace('.py', ''))
+                    
+                    # 5. Look for API endpoints mentioned
+                    endpoint_matches = re.findall(r'(?:GET|POST|PUT|DELETE|PATCH)\s+(/[^\s"]+)', combined_text)
+                    for endpoint in endpoint_matches:
+                        search_patterns.append(f'"{endpoint}"')
+                        search_patterns.append(f"'{endpoint}'")
+                    
+                    # Remove duplicates and empty strings
+                    search_patterns = list(set(p for p in search_patterns if p and len(p) > 2))
+                    
+                    if search_patterns:
+                        print(f"      🔎 Dynamic search patterns: {search_patterns[:5]}...")
+                        
+                        found_path = self.github.find_file_containing_pattern(
+                            search_patterns, 
+                            file_extensions=['.py', '.js', '.ts', '.java', '.go', '.rb']
+                        )
+                        
+                        if found_path:
+                            print(f"      ✅ Found relevant file: {found_path}")
+                            file_path = found_path
+                            current_code = self.github.get_file_content(file_path)
+                            issue['file'] = file_path
+                        else:
+                            # Last resort: search all Python files for the error type
+                            print(f"      🔄 Broadening search to all code files...")
+                            found_path = self.github.find_file_containing_pattern(
+                                [error_type] if error_type else ['def ', 'class '],
+                                file_extensions=['.py']
+                            )
+                            if found_path:
+                                print(f"      ✅ Found potential file: {found_path}")
+                                file_path = found_path
+                                current_code = self.github.get_file_content(file_path)
+                                issue['file'] = file_path
+                            else:
+                                print(f"      ❌ No matching file found in repository")
                 
                 if not current_code:
                     print(f"      ⚠️  Could not fetch code for {file_path}")

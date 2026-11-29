@@ -417,7 +417,15 @@ def get_processed_issues():
 @app.exception_handler(ZeroDivisionError)
 async def zero_division_handler(request, exc):
     """Handle ZeroDivisionError."""
-    logger.error(f"ZeroDivisionError: {exc}")
+    import traceback
+    import sys
+    
+    # Get full traceback with file paths
+    exc_type, exc_value, exc_tb = sys.exc_info()
+    tb_lines = traceback.format_exception(exc_type, exc_value, exc_tb)
+    full_traceback = ''.join(tb_lines)
+    
+    logger.error(f"ZeroDivisionError: {exc}\nTraceback:\n{full_traceback}")
     return JSONResponse(
         status_code=500,
         content={"error": "ZeroDivisionError", "detail": "Division by zero", "path": str(request.url)}
@@ -426,7 +434,14 @@ async def zero_division_handler(request, exc):
 @app.exception_handler(KeyError)
 async def key_error_handler(request, exc):
     """Handle KeyError."""
-    logger.error(f"KeyError: {exc}")
+    import traceback
+    import sys
+    
+    exc_type, exc_value, exc_tb = sys.exc_info()
+    tb_lines = traceback.format_exception(exc_type, exc_value, exc_tb)
+    full_traceback = ''.join(tb_lines)
+    
+    logger.error(f"KeyError: {exc}\nTraceback:\n{full_traceback}")
     return JSONResponse(
         status_code=404,
         content={"error": "KeyError", "detail": f"Key not found: {exc}", "path": str(request.url)}
@@ -435,7 +450,14 @@ async def key_error_handler(request, exc):
 @app.exception_handler(IndexError)
 async def index_error_handler(request, exc):
     """Handle IndexError."""
-    logger.error(f"IndexError: {exc}")
+    import traceback
+    import sys
+    
+    exc_type, exc_value, exc_tb = sys.exc_info()
+    tb_lines = traceback.format_exception(exc_type, exc_value, exc_tb)
+    full_traceback = ''.join(tb_lines)
+    
+    logger.error(f"IndexError: {exc}\nTraceback:\n{full_traceback}")
     return JSONResponse(
         status_code=404,
         content={"error": "IndexError", "detail": "Index out of range", "path": str(request.url)}
@@ -444,7 +466,14 @@ async def index_error_handler(request, exc):
 @app.exception_handler(AttributeError)
 async def attribute_error_handler(request, exc):
     """Handle AttributeError."""
-    logger.error(f"AttributeError: {exc}")
+    import traceback
+    import sys
+    
+    exc_type, exc_value, exc_tb = sys.exc_info()
+    tb_lines = traceback.format_exception(exc_type, exc_value, exc_tb)
+    full_traceback = ''.join(tb_lines)
+    
+    logger.error(f"AttributeError: {exc}\nTraceback:\n{full_traceback}")
     return JSONResponse(
         status_code=500,
         content={"error": "AttributeError", "detail": str(exc), "path": str(request.url)}
@@ -453,7 +482,14 @@ async def attribute_error_handler(request, exc):
 @app.exception_handler(Exception)
 async def general_exception_handler(request, exc):
     """Handle uncaught exceptions."""
-    logger.error(f"Unhandled exception: {type(exc).__name__}: {exc}")
+    import traceback
+    import sys
+    
+    exc_type, exc_value, exc_tb = sys.exc_info()
+    tb_lines = traceback.format_exception(exc_type, exc_value, exc_tb)
+    full_traceback = ''.join(tb_lines)
+    
+    logger.error(f"Unhandled exception: {type(exc).__name__}: {exc}\nTraceback:\n{full_traceback}")
     return JSONResponse(
         status_code=500,
         content={"error": type(exc).__name__, "detail": str(exc), "path": str(request.url)}
